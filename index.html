@@ -87,8 +87,8 @@ input:focus,select:focus,button:focus-visible,a:focus-visible{outline:3px solid 
 <div class="toast" id="toast" role="status"></div>
 <script>
 {
-/* Office WhatsApp number in international format without +, e.g. 61412345678. Empty = worker picks the chat. */
-const OFFICE='';
+/* Office system address (Google Apps Script web app URL). Empty until it is connected; until then entries wait on the phone and send automatically once it is set. */
+const ENDPOINT='';
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad=n=>String(n).padStart(2,'0');
@@ -118,25 +118,28 @@ function split(start,finish,brk){
 }
 const store={get(k,d){try{const v=localStorage.getItem('bueno_'+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem('bueno_'+k,JSON.stringify(v));return true}catch(e){return false}}};
 const toast=t=>{const el=$('#toast');el.textContent=t;clearTimeout(toast.t);toast.t=setTimeout(()=>el.textContent='',2800)};
-const waLink=text=>'https://wa.me/'+(OFFICE||'')+'?text='+encodeURIComponent(text);
-
-const S={view:'log',prof:store.get('profile',null),entries:store.get('entries',[]),sites:store.get('sites',[]),wk:monOf(today()),edit:null,arm:'',f:null};
+const S={view:'log',prof:store.get('profile',null),entries:store.get('entries',[]),sites:store.get('sites',[]),wk:monOf(today()),edit:null,arm:'',f:null,queue:store.get('queue',[]),syncing:false};
+let dev=store.get('device','');if(!dev){dev='w'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);store.set('device',dev)}
+function enqueue(op){S.queue.push({...op,device:dev,at:Date.now()});store.set('queue',S.queue)}
+async function sync(){
+  if(!ENDPOINT||S.syncing||!S.queue.length||!navigator.onLine)return;
+  S.syncing=true;
+  try{
+    while(S.queue.length){
+      const op=S.queue[0];
+      const r=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...op,profile:S.prof})});
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok||!j.ok)break;
+      S.queue.shift();store.set('queue',S.queue);
+      if(op.op==='upsert'){const e=S.entries.find(x=>x.id===op.entry.id);if(e){e.synced=true;store.set('entries',S.entries)}}
+    }
+  }catch(e){}
+  S.syncing=false;render();
+}
+window.addEventListener('online',sync);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
 const fresh=d=>({date:d||today(),site:S.sites[0]||'',start:store.get('start','07:00'),finish:store.get('finish','17:00'),brk:String(store.get('brk',30)),notes:''});
 
-function msgFor(e,kind){
-  const p=S.prof||{};const c=split(e.start,e.finish,e.brk);
-  return ['BUENO TIMESHEET'+(kind==='upd'?' (UPDATED)':kind==='del'?' (CANCEL THIS DAY)':''),
-    p.name,
-    fDY(e.date)+' · '+e.site,
-    t12(e.start)+' to '+t12(e.finish)+', '+e.brk+' min break',
-    'Day hours (7am to 5pm): '+hh(c.day)+' h',
-    'Overtime (after 5pm): '+hh(c.ot)+' h',
-    c.early?'Early start before 7am: '+hh(c.early)+' h':'',
-    e.notes?'Notes: '+e.notes:'',
-    '#TS|'+[e.date,p.name,e.site,e.start,e.finish,e.brk,hh(c.day),hh(c.ot),hh(c.early),kind==='del'?'CANCEL':kind==='upd'?'UPDATE':'NEW'].map(x=>String(x).replace(/\|/g,'/')).join('|')
-  ].filter(Boolean).join('\n');
-}
-function profMsg(p){return ['BUENO NEW WORKER',p.name,'Phone: '+(p.phone||'-'),'Email: '+(p.email||'-'),'ABN: '+(p.abn||'-'),'#WK|'+[p.name,p.phone,p.email,p.abn].map(x=>String(x||'').replace(/\|/g,'/')).join('|')].join('\n')}
 
 function nav(){const t=[['log','Log hours'],['week','My week'],['me','My details']];$('#nav').innerHTML=S.prof?t.map(([k,n])=>`<button data-a="view" data-v="${k}" class="${S.view===k?'on':''}">${n}</button>`).join(''):''}
 function render(){nav();$('#main').innerHTML=!S.prof||S.view==='me'?profile():S.view==='week'?week():logv()}
@@ -148,17 +151,15 @@ function profile(){const p=S.prof||{};const first=!S.prof;
   <label class="l" for="p_phone">Mobile</label><input id="p_phone" name="phone" type="tel" autocomplete="tel" value="${esc(p.phone)}">
   <label class="l" for="p_email">Email</label><input id="p_email" name="email" type="email" autocomplete="email" value="${esc(p.email)}">
   <label class="l" for="p_abn">ABN</label><input id="p_abn" name="abn" inputmode="numeric" value="${esc(p.abn)}">
-  <button class="btn k" type="submit">${first?'Save and continue':'Save details'}</button></form>
-  ${S.prof?`<a class="btn g" href="${esc(waLink(profMsg(S.prof)))}" target="_blank" rel="noopener">Send my details to the office</a>`:''}
-  <p class="small mut" style="margin-top:14px">Bank details and rates will be set up with the office later. Don't send bank details over WhatsApp.</p>`}
+  <button class="btn k" type="submit">${first?'Save and start logging':'Save details'}</button></form>
+  <p class="small mut" style="margin-top:14px">Your details go to the office with your hours. Bank details and rates are set up with the office separately.</p>`}
 
 function logv(){
   const f=S.f||(S.f=fresh());const c=split(f.start,f.finish,f.brk);
   const minD=addD(monOf(today()),-7);
   const late=monOf(f.date)<monOf(today());
   const ok=f.site.trim()&&c.total>0&&f.date<=today()&&f.date>=minD;
-  const e={...f,site:f.site.trim()};
-  return `<h2>${S.edit?'Edit day':'Log hours'}</h2><p class="mut">Hi ${esc(S.prof.name.split(' ')[0])}. Fill in, then tap send. It opens WhatsApp with your hours ready to go.</p>
+  return `<h2>${S.edit?'Edit day':'Log hours'}</h2><p class="mut">Hi ${esc(S.prof.name.split(' ')[0])}. Fill in your day and tap save.</p>
   ${late?'<div class="msg">This is for <b>last week</b>. It will be added to last week as a late entry.</div>':''}
   <label class="l" for="f_date">Date worked</label><input id="f_date" type="date" data-f="date" min="${minD}" max="${today()}" value="${esc(f.date)}">
   <label class="l" for="f_site">Jobsite</label><input id="f_site" data-f="site" list="sl" placeholder="Site name and suburb" value="${esc(f.site)}">
@@ -169,9 +170,9 @@ function logv(){
   <label class="l" for="f_notes">Notes (optional)</label><input id="f_notes" data-f="notes" value="${esc(f.notes)}" placeholder="e.g. formwork level 9">
   <div class="split"><div class="box"><div class="lab">Day hours, 7am to 5pm</div><span class="big" id="dh">${hh(c.day)} h</span></div><div class="box ot"><div class="lab">Overtime, after 5pm</div><span class="big" id="oh">${hh(c.ot)} h</span></div></div>
   <p class="small mut" id="early" style="margin-top:8px">${c.early?'Includes '+hh(c.early)+' h early start before 7am, flagged for the office.':''}</p>
-  <a id="send" class="btn" target="_blank" rel="noopener" href="${ok?esc(waLink(msgFor(e,S.edit?'upd':'new'))):'#'}" aria-disabled="${ok?'false':'true'}" data-a="send">Send to office on WhatsApp</a>
+  <button id="send" class="btn" aria-disabled="${ok?'false':'true'}" data-a="save">${S.edit?'Save changes':'Save hours'}</button>
   ${S.edit?'<button class="btn g" data-a="cancel">Cancel edit</button>':''}
-  <p class="small mut" style="margin-top:12px">${OFFICE?'Opens a chat with the office.':'Send it to the <b>office</b> chat, not the crew group, so your hours stay private.'} A copy is kept in My week on this phone.</p>`;
+  <p class="small mut" style="margin-top:12px">Your hours go to the office automatically. Only you and the office can see them.</p>`;
 }
 
 function week(){
@@ -180,7 +181,7 @@ function week(){
   for(let i=0;i<7;i++){const d=addD(mon,i);const es=S.entries.filter(e=>e.date===d).sort((a,b)=>a.start.localeCompare(b.start));
     if(es.length)days++;
     rows.push(es.length?es.map(e=>{const c=split(e.start,e.finish,e.brk);td+=c.day;tot+=c.ot;
-      return `<div class="day"><div class="d">${DN[pd(d).getDay()]}<small>${pd(d).getDate()}</small></div><div class="s"><b>${esc(e.site)}</b><br><span class="small mut">${t12(e.start)} to ${t12(e.finish)}, ${esc(e.brk)} min${e.notes?' · '+esc(e.notes):''}</span><br>${e.late?'<span class="tag late">late</span> ':''}<span class="tag sent">sent ${esc(e.sentLabel||'')}</span>
+      return `<div class="day"><div class="d">${DN[pd(d).getDay()]}<small>${pd(d).getDate()}</small></div><div class="s"><b>${esc(e.site)}</b><br><span class="small mut">${t12(e.start)} to ${t12(e.finish)}, ${esc(e.brk)} min${e.notes?' · '+esc(e.notes):''}</span><br>${e.late?'<span class="tag late">late</span> ':''}${e.synced?'<span class="tag sent">sent to office</span>':'<span class="tag">saved · waiting to send</span>'}
       <div class="acts"><button class="btn g s" data-a="edit" data-id="${esc(e.id)}">Edit</button><button class="btn g s" data-a="del" data-id="${esc(e.id)}">${S.arm===e.id?'Tap again to remove':'Remove'}</button></div></div>
       <div class="h">${hh(c.day)} h${c.ot?'<small>+'+hh(c.ot)+' h OT</small>':''}</div></div>`}).join('')
     :`<div class="day none"><div class="d">${DN[pd(d).getDay()]}<small>${pd(d).getDate()}</small></div><div class="s">${d>today()?'Upcoming':'Nothing logged'}</div><div class="h"></div></div>`)}
@@ -188,43 +189,44 @@ function week(){
   return `<h2>My week</h2><div class="wkn"><button class="btn g s" data-a="wk" data-n="-7">‹ Prev</button><b>Mon ${pd(mon).getDate()} ${MN[pd(mon).getMonth()]} to Sun ${pd(sun).getDate()} ${MN[pd(sun).getMonth()]}</b><button class="btn g s" data-a="wk" data-n="7" ${isNow?'aria-disabled="true"':''}>Next ›</button></div>
   <div class="tots"><div><span class="big">${days}</span><span class="small mut">days</span></div><div><span class="big">${hh(td)}</span><span class="small mut">day hours</span></div><div><span class="big">${hh(tot)}</span><span class="small mut">overtime h</span></div></div>
   ${rows.join('')}
-  <p class="small mut" style="margin-top:14px">Only you can see this. It's saved on this phone. The office has the copies you sent on WhatsApp.</p>`;
+  <p class="small mut" style="margin-top:14px">Only you and the office can see your hours. ${S.queue.length?'Some days are saved on this phone and will send to the office automatically next time you open the app with signal.':'Everything has been sent to the office.'}</p>`;
 }
 
 function liveUpdate(){const f=S.f;const c=split(f.start,f.finish,f.brk);const dh=$('#dh'),oh=$('#oh'),ea=$('#early'),sd=$('#send');
   if(dh)dh.textContent=hh(c.day)+' h';if(oh)oh.textContent=hh(c.ot)+' h';if(ea)ea.textContent=c.early?'Includes '+hh(c.early)+' h early start before 7am, flagged for the office.':'';
   const minD=addD(monOf(today()),-7);const ok=f.site.trim()&&c.total>0&&f.date<=today()&&f.date>=minD;
-  if(sd){sd.href=ok?waLink(msgFor({...f,site:f.site.trim()},S.edit?'upd':'new')):'#';sd.setAttribute('aria-disabled',ok?'false':'true')}}
+  if(sd)sd.setAttribute('aria-disabled',ok?'false':'true')}
 
 function saveEntry(){
-  const f=S.f;const site=f.site.trim();const now=new Date();
-  const label=DN[now.getDay()]+' '+t12(pad(now.getHours())+':'+pad(now.getMinutes()));
-  const e={id:S.edit||Date.now().toString(36)+Math.random().toString(36).slice(2,6),date:f.date,site,start:f.start,finish:f.finish,brk:Number(f.brk),notes:f.notes.trim(),late:monOf(f.date)<monOf(today()),sentLabel:label};
+  const f=S.f;const site=f.site.trim();
+  const c=split(f.start,f.finish,f.brk);
+  const e={id:S.edit||Date.now().toString(36)+Math.random().toString(36).slice(2,6),date:f.date,site,start:f.start,finish:f.finish,brk:Number(f.brk),notes:f.notes.trim(),late:monOf(f.date)<monOf(today()),day:c.day,ot:c.ot,early:c.early,synced:false,savedAt:Date.now()};
   S.entries=S.entries.filter(x=>x.id!==e.id).concat(e);
+  enqueue({op:'upsert',entry:e});
   S.sites=[site,...S.sites.filter(s=>s!==site)].slice(0,8);
   store.set('entries',S.entries);store.set('sites',S.sites);store.set('start',f.start);store.set('finish',f.finish);store.set('brk',Number(f.brk));
   S.edit=null;S.f=null;S.wk=monOf(e.date);S.view='week';
-  setTimeout(()=>{render();toast('Saved. Now press send in WhatsApp.')},300);
+  render();toast('Saved '+hh(c.day)+' h'+(c.ot?' + '+hh(c.ot)+' h overtime':''));sync();
 }
 
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;
   if(a!=='del')S.arm='';
-  if(a==='send'){if(b.getAttribute('aria-disabled')==='true'){ev.preventDefault();toast('Add the jobsite and check your times');return}saveEntry();return}
+  if(a==='save'){if(b.getAttribute('aria-disabled')==='true'){toast('Add the jobsite and check your times');return}saveEntry();return}
   if(a==='view'){S.view=b.dataset.v;render();return}
   if(a==='site'){S.f.site=b.dataset.v;render();return}
   if(a==='cancel'){S.edit=null;S.f=null;S.view='week';render();return}
   if(a==='wk'){if(b.getAttribute('aria-disabled')==='true')return;S.wk=addD(S.wk,Number(b.dataset.n));render();return}
   if(a==='edit'){const e=S.entries.find(x=>x.id===b.dataset.id);if(!e)return;S.edit=e.id;S.f={date:e.date,site:e.site,start:e.start,finish:e.finish,brk:String(e.brk),notes:e.notes||''};S.view='log';render();window.scrollTo(0,0);return}
-  if(a==='del'){const id=b.dataset.id;if(S.arm!==id){S.arm=id;render();return}S.arm='';const e=S.entries.find(x=>x.id===id);S.entries=S.entries.filter(x=>x.id!==id);store.set('entries',S.entries);render();
-    if(e){const link=document.createElement('div');link.className='msg';link.innerHTML=`Removed ${esc(fD(e.date))}. If you already sent it, <a href="${esc(waLink(msgFor(e,'del')))}" target="_blank" rel="noopener" style="color:var(--ort);font-weight:700">tell the office to cancel it</a>.`;$('#main').prepend(link)}return}
+  if(a==='del'){const id=b.dataset.id;if(S.arm!==id){S.arm=id;render();return}S.arm='';const e=S.entries.find(x=>x.id===id);S.entries=S.entries.filter(x=>x.id!==id);store.set('entries',S.entries);
+    if(e)enqueue({op:'delete',entry:{id:e.id,date:e.date}});render();toast('Removed');sync();return}
 });
 document.addEventListener('input',ev=>{const d=ev.target.dataset;if(d&&d.f&&S.f){S.f[d.f]=ev.target.value;liveUpdate()}});
 document.addEventListener('change',ev=>{const d=ev.target.dataset;if(d&&d.f==='date'&&S.f){S.f.date=ev.target.value;render()}else if(d&&d.f==='brk'&&S.f){S.f.brk=ev.target.value;liveUpdate()}});
 document.addEventListener('submit',ev=>{if(ev.target.id!=='pf')return;ev.preventDefault();const fd=new FormData(ev.target);const p={};for(const k of ['name','phone','email','abn'])p[k]=String(fd.get(k)||'').trim();
-  if(!p.name){toast('Enter your full name');return}const first=!S.prof;S.prof=p;if(!store.set('profile',p))toast("This browser won't save. Open the link in Safari or Chrome.");else toast('Details saved');S.view=first?'me':'log';render();
-  if(first)toast('Saved. Tap "Send my details to the office", then Log hours.')});
-render();
+  if(!p.name){toast('Enter your full name');return}S.prof=p;if(!store.set('profile',p))toast("This browser won't save. Open the link in Safari or Chrome.");else toast('Details saved');
+  enqueue({op:'profile'});S.view='log';render();sync()});
+render();sync();
 }
 </script>
 </body>
